@@ -1,0 +1,10 @@
+{
+  "name": "balka-changes",
+  "version": "0.1.0",
+  "description": "A panel of your Balka changes across all chats: the stage of each change, and the chat that handles each stage",
+  "author": { "name": "Nikita Furletov" },
+  "homepage": "https://github.com/meteoFurletov/balka",
+  "repository": "https://github.com/meteoFurletov/balka-changes",
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}
