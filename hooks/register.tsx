@@ -130,11 +130,13 @@ function chatOf(change: Change, stage: Stage): Chat | undefined {
   return own ?? (stage === 'Test' ? chatOf(change, 'Build') : undefined)
 }
 
-/** Brings in what the person opened and closed in any chat. */
+/** Brings in what the person opened and closed in any chat. A press that lands
+ * meanwhile is newer than what was read here, so it stays. */
 async function followFolds($: EngineInterface): Promise<void> {
+  const before = JSON.stringify(await read($, folds))
   const shared = ((await $.store.get('folds')) ?? {}) as Folds
-  const held = await read($, folds)
-  if (JSON.stringify(shared) !== JSON.stringify(held)) await update($, folds, () => shared)
+  if (JSON.stringify(shared) === before) return
+  await update($, folds, held => (JSON.stringify(held) === before ? shared : held))
 }
 
 async function isUp($: EngineInterface): Promise<boolean> {
@@ -191,29 +193,28 @@ export const register: Register = on => {
     const held = await read($, folds)
 
     const toggle = async (key: string, isOpen: boolean) => {
-      const next = { ...held, [key]: !isOpen }
+      // Another chat may have saved its own since this one last looked.
+      const shared = ((await $.store.get('folds')) ?? {}) as Folds
+      const next = { ...shared, [key]: !isOpen }
       await $.store.set('folds', next)
       await update($, folds, () => next)
     }
     const waits = (change: Change) => change.chats.some(chat => chat.state === 'needs_input')
-    const latest = (list: Change[]) =>
-      Math.max(...list.flatMap(change => change.chats.map(chat => chat.at)))
 
-    // Folders with something for the person come first, then the latest used.
+    // The order never depends on the chats, so nothing moves when the person opens
+    // one: folders go by name, and changes by number, which is from old to new.
     const folders = [...new Set(changes.map(change => change.folder))]
       .map(name => {
         const list = changes
           .filter(change => change.folder === name)
-          .sort((a, b) => Number(waits(b)) - Number(waits(a)) || latest([b]) - latest([a]))
+          .sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true }))
         return {
           name,
-          list,
-          active: list.filter(change => waits(change) || !change.isFinished),
-          finished: list.filter(change => !waits(change) && change.isFinished),
-          waiting: list.filter(waits).length,
+          active: list.filter(change => !change.isFinished),
+          finished: list.filter(change => change.isFinished),
         }
       })
-      .sort((a, b) => Number(b.waiting > 0) - Number(a.waiting > 0) || latest(b.list) - latest(a.list))
+      .sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }))
 
     const openChat = (chat: Chat) => () =>
       $.process.run(['open', `claude://claude.ai/epitaxy/${chat.id}`])
@@ -275,6 +276,17 @@ export const register: Register = on => {
       </Box>
     )
 
+    const needsYou = (list: Change[]) => {
+      const waiting = list.filter(waits).length
+      return (
+        waiting > 0 && (
+          <Text size="caption" color={SAFFRON}>
+            {waiting} {waiting === 1 ? 'needs' : 'need'} you
+          </Text>
+        )
+      )
+    }
+
     const changeCard = (change: Change) => (
       <Box key={change.key} flexDirection="column" gap="xs">
         <Text size="heading" weight="semibold">
@@ -287,7 +299,7 @@ export const register: Register = on => {
       </Box>
     )
 
-    const folderCard = ({ name, active, finished, waiting }: (typeof folders)[number]) => {
+    const folderCard = ({ name, active, finished }: (typeof folders)[number]) => {
       const isOpen = held[name] ?? active.length > 0
       const color = isOpen ? SAFFRON : PETROL
       const finishedKey = `${name}#finished`
@@ -309,11 +321,7 @@ export const register: Register = on => {
               <Box flexGrow={1} height={0.1} backgroundColor={color} />
               {Svg && <Svg {...arrowHead(color)} alt="arrow" />}
             </Box>
-            {waiting > 0 && (
-              <Text size="caption" color={SAFFRON}>
-                {waiting} {waiting === 1 ? 'needs' : 'need'} you
-              </Text>
-            )}
+            {needsYou([...active, ...finished])}
             <Text size="caption" dimColor>
               {active.length + finished.length}
             </Text>
@@ -335,6 +343,7 @@ export const register: Register = on => {
                       <Text dimColor>{isFinishedOpen ? '▾' : '▸'}</Text>
                     )}
                     <Text dimColor>Finished · {finished.length}</Text>
+                    {needsYou(finished)}
                   </Box>
                 </Button>
               )}

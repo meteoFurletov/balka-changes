@@ -1,3 +1,4 @@
+import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 const PANE = {
@@ -32,12 +33,12 @@ const COLLECTED = {
   ],
 }
 
-test('groups the changes into folders, folds them, and opens the chat of a stage', async ($, on) => {
-  const ran: (readonly string[])[] = []
-  const saved: Record<string, unknown> = {}
-  on('store.get', (_, e) => ({ value: saved[e.key] }))
+/** Answers what the panel asks of the engine; `world` is what a test may change. */
+function setUp(on: On, collected: { changes: unknown[] }, states: { sessionId: string; state: string }[]) {
+  const world = { collected, states, ran: [] as (readonly string[])[], saved: {} as Record<string, unknown> }
+  on('store.get', (_, e) => ({ value: world.saved[e.key] }))
   on('store.set', (_, e) => {
-    saved[e.key] = e.value
+    world.saved[e.key] = e.value
     return { value: undefined }
   })
   mock.clock(on)
@@ -47,22 +48,29 @@ test('groups the changes into folders, folds them, and opens the chat of a stage
   on('ui.close', () => ({ value: undefined }))
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: '/data' } }))
   on('process.run', (_, e) => {
-    ran.push(e.argv)
-    return { value: { exitCode: 0, stdout: JSON.stringify(COLLECTED), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    world.ran.push(e.argv)
+    return { value: { exitCode: 0, stdout: JSON.stringify(world.collected), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('mcp.call', () => ({
     value: {
       isError: false,
-      content: [{ type: 'text', text: JSON.stringify([{ sessionId: 'one', state: 'needs_input' }]) }],
+      content: [{ type: 'text', text: JSON.stringify(world.states) }],
     },
   }))
 
-  await $.command.run({
-    command: 'balka',
-    args: '',
-    origin: { kind: 'composer' },
-    presentation: { isFullscreen: false, columns: 120 },
-  })
+  return world
+}
+const BALKA = {
+  command: 'balka',
+  args: '',
+  origin: { kind: 'composer' },
+  presentation: { isFullscreen: false, columns: 120 },
+} as const
+
+test('groups the changes into folders, folds them, and opens the chat of a stage', async ($, on) => {
+  const { ran, saved } = setUp(on, COLLECTED, [{ sessionId: 'one', state: 'needs_input' }])
+
+  await $.command.run(BALKA)
   const ui = await $.ui.mount(PANE)
 
   const has = async (text: RegExp) => Boolean(await ui.find({ type: 'Text', text }))
@@ -99,5 +107,50 @@ test('groups the changes into folders, folds them, and opens the chat of a stage
   }
   // Kept for the other chats.
   expect(saved.folds).toEqual({ 'x/repo#finished': true, old: true, 'x/repo': false })
+  await ui.unmount()
+})
+
+test('keeps the order from old to new, whatever the chats do', async ($, on) => {
+  const at = (when: number, one: ReturnType<typeof chat>) => ({ ...one, at: when })
+  const world = setUp(on, {
+    changes: [
+      change('b', 'DUA-1000', 'Design', 1, false, [at(9_000, chat('one', 'One', ['Design']))]),
+      change('b', 'DUA-999', 'Design', 1, false, [at(1_000, chat('two', 'Two', ['Design']))]),
+      change('a', '002-b', 'Design', 1, false, [at(2_000, chat('three', 'Three', ['Design']))]),
+      change('a', '001-a', 'Design', 1, false, [at(1_000, chat('four', 'Four', ['Design']))]),
+    ],
+  }, [])
+  const ORDER = ['Title 001-a', 'Title 002-b', 'Title DUA-999', 'Title DUA-1000']
+  await $.command.run(BALKA)
+  const ui = await $.ui.mount(PANE)
+  const titles = async () =>
+    (await ui.findAll({ type: 'Text', text: /^Title / })).map(found => found.text)
+  expect(await titles()).toEqual(ORDER)
+
+  // A chat is used, and another one starts to wait.
+  world.collected = { changes: [...world.collected.changes].reverse() }
+  world.states = [{ sessionId: 'one', state: 'needs_input' }]
+  await $.command.run(BALKA)
+  expect(await titles()).toEqual(ORDER)
+  await ui.unmount()
+})
+
+test('the Finished line hides every finished change, and keeps what other chats saved', async ($, on) => {
+  const world = setUp(on, COLLECTED, [{ sessionId: 'three', state: 'needs_input' }])
+  await $.command.run(BALKA)
+  const ui = await $.ui.mount(PANE)
+  const has = async (text: RegExp) => Boolean(await ui.find({ type: 'Text', text }))
+
+  // C is finished and its chat waits: it stays under the line, which says so.
+  expect(await has(/Title 003-c/)).toBe(false)
+  expect((await ui.findAll({ type: 'Text', text: /^1 needs you$/ })).length).toBe(2)
+  await ui.press({ key: 'finished:x/repo' })
+  expect(await has(/Title 003-c/)).toBe(true)
+
+  // Another chat opens a folder before this one has looked again.
+  world.saved.folds = { ...(world.saved.folds as object), old: true }
+  await ui.press({ key: 'finished:x/repo' })
+  expect(await has(/Title 003-c/)).toBe(false)
+  expect(world.saved.folds).toEqual({ 'x/repo#finished': false, old: true })
   await ui.unmount()
 })

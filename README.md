@@ -6,7 +6,8 @@ Balka is a development process for AI agents: a change moves through Plan, Desig
 
 ## What it shows
 
-- **A folder for each project**, which you can open and close. Folders with something waiting for you come first.
+- **A folder for each project**, which you can open and close, in order of name. It says how many of its changes wait for you.
+- **The changes in a folder** from old to new, by number. The finished ones are together at the end, under a line that opens and closes them.
 - **A line of six diamonds for each change**, one for each stage: solid when the stage is done, nested for the stage under way, hollow for a stage ahead. A stage's name turns saffron when its chat waits for you.
 - **The chat behind each stage.** Click a diamond or its name to open the chat.
 
